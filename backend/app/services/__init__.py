@@ -20,6 +20,14 @@ from app.services.risk_assess import RiskAssessService
 from app.services.fertilizer_plan import FertilizerPlanService
 from app.services.surround_env import SurroundEnvService
 from app.services.propagation import PropagationService
+from app.services.seedling import (
+    NurseryBatchService,
+    PickupRecordService,
+    SeedlingAuthorizationService,
+    batch_availability,
+    confirm_pickup_record,
+    reconcile_batch,
+)
 from app.services.emergency_rescue import EmergencyRescueService
 from app.services.archive_report import ArchiveReportService
 
@@ -42,6 +50,9 @@ SERVICES: dict[str, BaseModuleService] = {
     "fertilizer_plan": FertilizerPlanService(),
     "surround_env": SurroundEnvService(),
     "propagation": PropagationService(),
+    "nursery_batch": NurseryBatchService(),
+    "seedling_authorization": SeedlingAuthorizationService(),
+    "pickup_record": PickupRecordService(),
     "emergency_rescue": EmergencyRescueService(),
     "archive_report": ArchiveReportService(),
 }
@@ -49,3 +60,12 @@ SERVICES: dict[str, BaseModuleService] = {
 
 def service_for(module: str) -> BaseModuleService | None:
     return SERVICES.get(module)
+
+
+__all__ = [
+    "SERVICES",
+    "service_for",
+    "batch_availability",
+    "confirm_pickup_record",
+    "reconcile_batch",
+]

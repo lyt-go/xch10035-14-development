@@ -68,6 +68,9 @@ npm run dev
 | 施肥方案 | `fertilizer_plan` | 施肥记录 | 施肥编号、古树编号、肥料类型 |
 | 周边环境 | `surround_env` | 环境记录 | 记录编号、古树编号、硬化面积 |
 | 繁殖培育 | `propagation` | 繁殖记录 | 繁殖编号、母树编号、繁殖方式 |
+| 苗批台账 | `nursery_batch` | 苗批 | 苗批编号、苗批数量、已出圃数量、可授权数量 |
+| 领苗授权 | `seedling_authorization` | 领苗授权单 | 授权单号、苗批编号、接收片区、有效数量 |
+| 领苗流水 | `pickup_record` | 领苗记录 | 领苗流水号、授权单号、领取数量、幂等键 |
 | 应急救护 | `emergency_rescue` | 救护记录 | 救护编号、古树编号、受灾类型 |
 | 保护档案 | `archive_report` | 档案记录 | 档案编号、古树编号、档案类型 |
 
@@ -77,3 +80,32 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 跨培育地点的领苗授权
+
+繁殖苗圃按 **苗批** 签发 **领苗授权单**，一份授权只对应苗批、接收片区和有效数量；
+养护方案凭授权单在 `seedling_authorization` 上执行「开工领用」，每次实际领苗都写一条
+`pickup_record` 流水，装车回执由现场岗补登。
+
+关键规则都在 `backend/app/services/seedling.py`：
+
+- **授权范围**：授权单限定接收片区和方案，东坡的授权单不能给西坡领苗；同一授权号不能领两次。
+- **实领唯一**：实领数量以领苗流水为准，重复办理凭幂等键/回执号命中最初流水，不会重复累计。
+- **收回不释放已出圃**：收回授权只释放未领用的有效份额，已签装车的株数仍只归原接收方。
+- **台账只做视图**：苗批可授权数量从授权单和流水实时核算，不依赖台账汇入结果；
+  台账汇入失败时现场岗通过 `GET /api/seedling-availability/{苗批编号}` 立即看到
+  「该批已被领用」以及还能授权多少，不会把同一批苗二次发出。
+- **核对余量**：`POST /api/nursery-batches/{苗批编号}/reconcile` 重算授权单、苗批和流水，
+  把两边实领和剩余数核对一致后再汇入台账，并报告任何超量冲突。
+
+专用接口：
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /api/seedling-availability/{苗批编号}` | 现场岗领苗前即时核对苗批归属、实领和可授权余量 |
+| `GET /api/seedling-authorizations?batch_no=&area=` | 按苗批/片区查授权单 |
+| `POST /api/seedling-authorizations/{授权单号}/claim` | 开工领用（也可用通用动作接口） |
+| `POST /api/seedling-authorizations/{授权单号}/revoke` | 收回授权 |
+| `POST /api/seedling-authorizations/{授权单号}/receipt` | 补登装车回执 |
+| `POST /api/nursery-batches/{苗批编号}/reconcile` | 核对实领和剩余数并汇入台账 |
+| `GET /api/pickups?authorization_no=&batch_no=` | 查最初有效的领苗流水（运输班重试用） |

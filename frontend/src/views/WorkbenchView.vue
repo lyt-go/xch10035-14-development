@@ -28,6 +28,45 @@
       </span>
     </p>
 
+    <div v-if="meta.key === 'seedling_authorization'" class="seedling-panel" data-testid="seedling-panel">
+      <form class="filter-bar" @submit.prevent="checkBatchAvailability()">
+        <label class="filter-item">
+          <span>苗批编号</span>
+          <input v-model="availabilityQuery" data-testid="availability-batch" placeholder="如 BATCH-0001" />
+        </label>
+        <button class="btn" data-testid="check-availability" type="submit">领苗前核对该批</button>
+      </form>
+      <p v-if="availabilityError" class="error-text">{{ availabilityError }}</p>
+      <article v-if="availability" class="availability-card" data-testid="availability-card">
+        <h3>苗批 {{ availability.苗批编号 }}</h3>
+        <p>
+          <strong :class="availability.已被领用 ? 'flag-claimed' : 'flag-free'">
+            {{ availability.已被领用 ? '该批已被领用' : '该批尚未领用' }}
+          </strong>
+          <span v-if="availability.已领用片区.length">（{{ availability.已领用片区.join('、') }}）</span>
+          <span v-if="!availability.台账一致" class="flag-warn">
+            台账未汇入，余量按授权单和领苗流水实时核算
+          </span>
+        </p>
+        <dl class="dag-detail">
+          <div><dt>苗批数量</dt><dd>{{ availability.苗批数量 }}</dd></div>
+          <div><dt>已授权</dt><dd>{{ availability.已授权数量 }}</dd></div>
+          <div><dt>已出圃</dt><dd>{{ availability.已出圃数量 }}</dd></div>
+          <div><dt>待回报</dt><dd>{{ availability.待回报数量 }}</dd></div>
+          <div><dt>已收回</dt><dd>{{ availability.已收回数量 }}</dd></div>
+          <div><dt>还可授权</dt><dd>{{ availability.可授权数量 }}</dd></div>
+        </dl>
+        <ul class="recipient-list">
+          <li v-for="recipient in availability.接收方" :key="recipient.授权单号">
+            {{ recipient.授权单号 }} · {{ recipient.接收片区 }} · {{ recipient.status }}
+            · 有效 {{ recipient.有效数量 }} / 实领 {{ recipient.实领数量 }}
+            · 剩余 {{ recipient.剩余可领数量 }} · 待回报 {{ recipient.待回报数量 }}
+          </li>
+        </ul>
+        <p v-if="availability.冲突.length" class="error-text">{{ availability.冲突.join('；') }}</p>
+      </article>
+    </div>
+
     <form class="filter-bar" @submit.prevent="reload">
       <label v-for="field in filterFields" :key="field" class="filter-item">
         <span>{{ field }}</span>
@@ -103,6 +142,14 @@ import {
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
+import {
+  claimEntry,
+  confirmReceipt,
+  loadSeedlingAvailability,
+  reconcileBatch,
+  revokeAuthorization,
+} from '@/api/seedling-service'
+import type { SeedlingAvailability } from '@/api/seedling-service'
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
@@ -168,11 +215,71 @@ async function submitCreate() {
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const claimAction = action === '凭单开工' || action === '登记领苗'
+    let result: { ok: boolean; message: string }
+    if (claimAction || meta.key === 'seedling_authorization') {
+      const payload = claimAction ? await askClaimValues() : {}
+      if (claimAction && payload === null) return
+      result = await runSeedlingAction(action, row, payload ?? {})
+    } else {
+      result = await applyAction(meta.key, Number(row.id), action)
+    }
     if (!result.ok) throw new Error(result.message)
     await reload()
+    if (meta.key === 'seedling_authorization' && availability.value) {
+      await checkBatchAvailability(availability.value.苗批编号)
+    }
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+function askClaimValues(): Promise<Record<string, string> | null> {
+  const authNo = window.prompt('领苗授权单号（如 AUTH-0001）', 'AUTH-0001')
+  if (authNo === null || !authNo.trim()) return Promise.resolve(null)
+  const area = window.prompt('接收片区（须与授权单一致，如 东坡方案）', '东坡方案')
+  if (area === null || !area.trim()) return Promise.resolve(null)
+  return Promise.resolve({ 授权单号: authNo.trim(), 接收片区: area.trim() })
+}
+
+async function runSeedlingAction(
+  action: string,
+  row: EntryRow,
+  payload: Record<string, string> = {},
+) {
+  if (meta.key !== 'seedling_authorization') {
+    return await applyAction(meta.key, Number(row.id), action, payload)
+  }
+  switch (action) {
+    case '开工领用':
+      return await claimEntry(row)
+    case '回报装车':
+      return await confirmReceipt(row, String(row.运输回执号 ?? ''))
+    case '收回授权':
+      return await revokeAuthorization(row)
+    case '核对余量':
+      return await reconcileBatch(row)
+    default:
+      return await applyAction(meta.key, Number(row.id), action, payload)
+  }
+}
+
+const availabilityQuery = ref('')
+const availability = ref<SeedlingAvailability | null>(null)
+const availabilityError = ref('')
+
+async function checkBatchAvailability(batchNo = availabilityQuery.value.trim()) {
+  availabilityError.value = ''
+  if (!batchNo) {
+    availabilityError.value = '请先填写苗批编号'
+    return
+  }
+  availabilityQuery.value = batchNo
+  try {
+    availability.value = await loadSeedlingAvailability(batchNo)
+  } catch (error) {
+    availability.value = null
+    availabilityError.value = error instanceof Error ? error.message : '苗批核对失败'
   }
 }
 
@@ -190,5 +297,25 @@ async function reload() {
   }
 }
 
-onMounted(reload)
+onMounted(() => {
+  void reload()
+  if (meta.key === 'seedling_authorization') {
+    void checkBatchAvailability('BATCH-0001')
+  }
+})
 </script>
+
+<style scoped>
+.seedling-panel { margin-bottom: 15px; }
+.availability-card {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  margin-bottom: 12px;
+}
+.flag-claimed { color: #b42318; }
+.flag-free { color: #2e7d32; }
+.flag-warn { color: #b26a00; margin-left: 8px; font-size: 12px; }
+.recipient-list { padding-left: 18px; font-size: 13px; line-height: 1.9; }
+</style>

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.seed_authorization import EXTRA_MODULES  # noqa: F401  (苗批/领苗授权种子，供 store 合并）
+
 SEED_ROWS: dict[str, list[dict[str, Any]]] = {
     # ======== 古树登记（5棵古树）========
     "tree_register": [
